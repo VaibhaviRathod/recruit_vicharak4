@@ -1,0 +1,132 @@
+module i2c_addr_translator #
+(
+    parameter TARGET_DEFAULT_ADDR = 7'h50,    
+    parameter TRANSLATE_ADDR = 7'h60         
+)
+(
+    input wire clk,            
+    input wire reset_n,        
+    inout wire scl,
+    inout wire sda,
+
+
+    output reg t_scl,
+    inout wire t_sda
+);
+
+
+reg sda_in, scl_in;
+reg sda_out_en, sda_out;
+wire scl_falling_edge, scl_rising_edge;
+reg [7:0] bit_cnt;
+reg [7:0] rx_shift_reg;
+reg [7:0] tx_shift_reg;
+reg rw_flag; // 1=read, 0=write
+reg [6:0] received_addr;
+reg addr_match;
+reg state;
+reg start_detected, stop_detected;
+
+
+localparam [1:0]
+    IDLE = 2'b00,
+    ADDR = 2'b01,
+    DATA = 2'b10,
+    ACK = 2'b11;
+
+reg [1:0] current_state, next_state;
+
+assign scl = 1'bz; 
+assign sda = sda_out_en ? sda_out : 1'bz;
+
+always @(posedge clk or negedge reset_n) begin
+    if (!reset_n) begin
+        sda_in <= 1;
+        scl_in <= 1;
+    end else begin
+        sda_in <= sda;
+        scl_in <= scl;
+    end
+end
+
+
+wire start_condition = (sda_in == 0) && (scl_in == 1);
+wire stop_condition = (sda_in == 1) && (scl_in == 1);
+
+
+reg scl_d;
+always @(posedge clk) scl_d <= scl_in;
+wire scl_posedge = (scl_in & ~scl_d);
+wire scl_negedge = (~scl_in & scl_d);
+
+always @(posedge clk or negedge reset_n) begin
+    if (!reset_n) begin
+        current_state <= IDLE;
+        bit_cnt <= 0;
+        sda_out_en <= 0;
+        sda_out <= 1;
+        addr_match <= 0;
+        rw_flag <= 0;
+    end else begin
+        current_state <= next_state;
+        
+        if (start_condition)
+            bit_cnt <= 0;
+
+        case (current_state)
+            IDLE: begin
+                sda_out_en <= 0;
+                if (start_condition)
+                    next_state <= ADDR;
+                else
+                    next_state <= IDLE;
+            end
+
+            ADDR: begin
+                if (scl_posedge) begin
+                    rx_shift_reg <= {rx_shift_reg[6:0], sda_in};
+                    bit_cnt <= bit_cnt + 1;
+                    if (bit_cnt == 7) begin
+                        received_addr <= {rx_shift_reg[6:0], sda_in};
+                        rw_flag <= sda_in;
+                        if ({rx_shift_reg[6:0], sda_in} == TRANSLATE_ADDR)
+                            addr_match <= 1;
+                        else
+                            addr_match <= 0;
+                        sda_out_en <= 1; 
+                        sda_out <= (addr_match) ? 0 : 1; // ACK if address matches
+                        next_state <= ACK;
+                    end else begin
+                        next_state <= ADDR;
+                    end
+                end else begin
+                    next_state <= ADDR;
+                end
+            end
+
+            ACK: begin
+                if (scl_negedge) begin
+                    sda_out_en <= 0; 
+                    if (addr_match) begin
+                        next_state <= DATA;
+                        bit_cnt <= 0;
+                    end else begin
+                        next_state <= IDLE;
+                    end
+                end else begin
+                    next_state <= ACK;
+                end
+            end
+
+            DATA: begin
+                
+                next_state <= IDLE; 
+            end
+
+            default: next_state <= IDLE;
+        endcase
+    end
+end
+
+
+endmodule
